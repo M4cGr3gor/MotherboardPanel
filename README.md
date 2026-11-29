@@ -7,6 +7,10 @@ Panel para Windows que reúne en un solo icono de la bandeja del sistema dos cos
 
 Todo está en español.
 
+**Descarga:** los ejecutables propios están en [Releases](https://github.com/M4cGr3gor/MotherboardPanel/releases/latest).
+
+![RGB Control: lista de presets y ajustes del efecto Destellos](docs/screenshots/rgb-control.png)
+
 ---
 
 ## Contenido
