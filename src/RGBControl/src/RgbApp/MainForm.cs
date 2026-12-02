@@ -37,7 +37,7 @@ namespace RgbApp
         private Label lblBrightness, lblSpeed, lblColors, lblTrail, lblDensity, lblHint, lblStatus;
         private ColorListEditor colorList;
         private RadioButton rbClockwise, rbCounter;
-        private CheckBox chkAutostart;
+        private CheckBox chkAutostart, chkLightsOff;
         private Control rowIcon, rowColor, rowColorList, rowDirection, rowBackground, rowBrightness, rowSpeed, rowColors, rowTrail, rowDensity;
         private readonly ToolTip tips = new ToolTip();
         private readonly HelperControl helper = new HelperControl();
@@ -52,6 +52,7 @@ namespace RgbApp
         private static string AppDir => AppDomain.CurrentDomain.BaseDirectory;
         private static string HelperExePath => Path.Combine(AppDir, HelperControl.HelperExeName);
         private bool loading;
+        private bool syncingOptions; // setting the option checkboxes from presets.json, not the user
         private int dragIndex = -1;
         private Point dragStart;
         private int dragFrom = -1;   // preset que se está arrastrando (-1 = ninguno)
@@ -82,6 +83,10 @@ namespace RgbApp
                 MessageBox.Show(this, "No se pudo leer ni crear presets.json:\n" + ex.Message, "RGB Control",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+            syncingOptions = true;
+            chkLightsOff.Checked = store.LightsOffOnShutdown;
+            syncingOptions = false;
+            UpdateAutostartLock();
             RefreshList(store.LastApplied);
             SetStatus(store.LastApplied != null ? "Último preset aplicado: " + store.LastApplied : "Elige un preset y pulsa Aplicar.", Text2);
         }
@@ -297,16 +302,36 @@ namespace RgbApp
             btnCalibrate.Margin = new Padding(12, 0, 0, 0);
             bar.Controls.Add(btnCalibrate, 1, 0);
 
+            var options = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(12, 0, 16, 0),
+            };
             chkAutostart = new CheckBox
             {
                 Text = "Iniciar RGB Helper con Windows",
                 AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(12, 0, 16, 0),
+                Margin = new Padding(0, 0, 0, 2),
                 Checked = helper.AutostartPreference,
             };
             chkAutostart.CheckedChanged += (s, e) => AutostartChanged();
-            bar.Controls.Add(chkAutostart, 2, 0);
+            chkLightsOff = new CheckBox
+            {
+                Text = "Apagar las luces al apagar el PC",
+                AutoSize = true,
+                Margin = new Padding(0),
+            };
+            chkLightsOff.CheckedChanged += (s, e) => LightsOffChanged();
+            tips.SetToolTip(chkLightsOff,
+                "Los conectores ARGB de la placa siguen con corriente con el PC apagado o suspendido.\n" +
+                "Con esta opción, RGB Helper apaga las luces al apagar o suspender Windows\n" +
+                "y las vuelve a encender al iniciar sesión. Necesita iniciar RGB Helper con Windows.");
+            options.Controls.Add(chkAutostart);
+            options.Controls.Add(chkLightsOff);
+            bar.Controls.Add(options, 2, 0);
 
             btnApply = new Button
             {
@@ -707,14 +732,14 @@ namespace RgbApp
             UpdateEditorVisuals(p);
         }
 
-        /// <summary>Casilla "Iniciar RGB Helper con Windows": si hay un efecto avanzado aplicado, se aplica ya.</summary>
+        /// <summary>Casilla "Iniciar RGB Helper con Windows": si el preset aplicado necesita el ayudante, se aplica ya.</summary>
         private void AutostartChanged()
         {
             try
             {
                 helper.AutostartPreference = chkAutostart.Checked;
                 var applied = store.Presets.FirstOrDefault(x => x.Name == store.LastApplied);
-                if (applied == null || !Preset.IsAdvanced(applied.Effect))
+                if (!NeedsHelper(applied, store.LightsOffOnShutdown))
                     return;
                 if (chkAutostart.Checked)
                     helper.RegisterAutostart(HelperExePath);
@@ -724,6 +749,76 @@ namespace RgbApp
             catch (Exception ex)
             {
                 SetStatus("✖ " + ex.Message, Danger);
+            }
+        }
+
+        /// <summary>RGB Helper runs for advanced effects, and for any lit chip effect when it must turn the lights off.</summary>
+        private static bool NeedsHelper(Preset p, bool lightsOff) =>
+            p != null && (Preset.IsAdvanced(p.Effect) || (lightsOff && p.Effect != PresetEffect.Off));
+
+        /// <summary>Turning the lights off needs RGB Helper running from logon, so autostart stays on meanwhile.</summary>
+        private void UpdateAutostartLock()
+        {
+            if (chkLightsOff.Checked && !chkAutostart.Checked)
+                chkAutostart.Checked = true;
+            chkAutostart.Enabled = !chkLightsOff.Checked;
+        }
+
+        /// <summary>
+        /// "Apagar las luces al apagar el PC": updates RGB Helper for the applied preset without applying it again
+        /// (a normal effect is not written to the board's memory again).
+        /// </summary>
+        private async void LightsOffChanged()
+        {
+            if (syncingOptions)
+                return;
+            bool lightsOff = chkLightsOff.Checked;
+            store.LightsOffOnShutdown = lightsOff;
+            SaveStore();
+            UpdateAutostartLock();
+
+            var applied = store.Presets.FirstOrDefault(x => x.Name == store.LastApplied)?.Clone();
+            string cfgPath = Path.Combine(DataFolder.Path, HelperConfig.FileName);
+            chkLightsOff.Enabled = false;
+            try
+            {
+                await Task.Run(() =>
+                {
+                    if (applied == null || applied.Effect == PresetEffect.Off)
+                        return;
+                    if (Preset.IsAdvanced(applied.Effect))
+                    {
+                        if (!File.Exists(cfgPath))
+                            return;
+                        HelperConfig.Write(cfgPath, HelperConfig.SetLightsOff(File.ReadAllText(cfgPath), lightsOff));
+                        helper.StartOrReload(HelperExePath);
+                    }
+                    else if (lightsOff)
+                    {
+                        if (!File.Exists(HelperExePath))
+                            throw new FileNotFoundException("No se encuentra RGB Helper.exe junto al programa.");
+                        HelperConfig.Write(cfgPath, HelperConfig.BuildChipGuard(applied));
+                        helper.RegisterAutostart(HelperExePath);
+                        helper.StartOrReload(HelperExePath);
+                    }
+                    else
+                    {
+                        StopHelper();
+                        helper.UnregisterAutostart();
+                        File.Delete(cfgPath);
+                    }
+                });
+                SetStatus(lightsOff
+                    ? "✔ Las luces se apagarán al apagar o suspender el PC."
+                    : "✔ Las luces ya no se apagarán al apagar el PC.", Success);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("✖ " + ex.Message, Danger);
+            }
+            finally
+            {
+                chkLightsOff.Enabled = true;
             }
         }
 
@@ -833,6 +928,7 @@ namespace RgbApp
             int[] leds = (int[])store.LedCounts.Clone();
             uint[] orders = store.ByteOrders;
             bool autostart = chkAutostart.Checked;
+            bool lightsOff = chkLightsOff.Checked;
 
             try
             {
@@ -847,7 +943,7 @@ namespace RgbApp
                         if (orders == null)
                             using (var c = OpenController())
                                 orders = c.ReadByteOrders();
-                        HelperConfig.Write(Path.Combine(DataFolder.Path, HelperConfig.FileName), HelperConfig.Build(snapshot, leds, orders, lastChip));
+                        HelperConfig.Write(Path.Combine(DataFolder.Path, HelperConfig.FileName), HelperConfig.Build(snapshot, leds, orders, lastChip, lightsOff));
                         if (autostart)
                             helper.RegisterAutostart(HelperExePath);
                         else
@@ -862,6 +958,14 @@ namespace RgbApp
                         File.Delete(Path.Combine(DataFolder.Path, HelperConfig.FileName));
                         using (var c = OpenController())
                             PresetEngine.Apply(c, snapshot);
+                        if (NeedsHelper(snapshot, lightsOff) && File.Exists(HelperExePath))
+                        {
+                            // RGB Helper draws nothing here: it only turns the lights off on shutdown/suspend.
+                            HelperConfig.Write(Path.Combine(DataFolder.Path, HelperConfig.FileName), HelperConfig.BuildChipGuard(snapshot));
+                            if (autostart)
+                                helper.RegisterAutostart(HelperExePath);
+                            helper.StartOrReload(HelperExePath);
+                        }
                     }
                     return wasOn;
                 });

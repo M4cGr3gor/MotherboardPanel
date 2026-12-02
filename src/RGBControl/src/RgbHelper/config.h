@@ -24,11 +24,14 @@ struct HelperConfig
     std::array<uint32_t, 3> byteOrders{}; // orden de bytes de color de cada conector
     std::vector<Packet> enter;            // paquetes para entrar en modo LED a LED
     std::vector<Packet> restore;          // paquetes que reaplican el último preset normal
+    bool lightsOff = false;               // turn the lights off when Windows shuts down or suspends
+    std::vector<Packet> off;              // packets that turn every light off (without writing the flash)
 };
 
 // Efectos (mismos números que PresetEffect en C#).
 enum Effect : int
 {
+    ChipGuard = 0, // a normal chip effect is active: the helper only turns the lights off on shutdown/suspend
     GradientStatic = 7,
     GradientRotate = 8,
     CustomCycle = 9,
@@ -47,8 +50,11 @@ enum Effect : int
     LastEffect = Storm,
 };
 
-// Devuelve false si falta version=1 o el efecto no está entre 7 y 13. Normaliza rangos.
+// Returns false without version=1, or when the effect is neither an advanced one (7..LastEffect) nor
+// ChipGuard with lightsoff=1 and "off" packets. Normalizes ranges.
 bool ParseHelperConfig(std::string_view text, HelperConfig& out);
+// True when the config only guards a normal chip effect (nothing to draw).
+inline bool IsChipGuard(const HelperConfig& c) { return c.effect == ChipGuard; }
 bool LoadHelperConfig(const std::wstring& path, HelperConfig& out);
 
 // Carpeta de datos del usuario donde RGB Control guarda helper.cfg: %LOCALAPPDATA%\RGB Control\ (con barra final).

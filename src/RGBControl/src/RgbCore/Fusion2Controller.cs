@@ -221,11 +221,14 @@ namespace RgbCore
         /// <summary>Activa que el chip reproduzca al arrancar lo guardado y graba el estado actual en su flash.</summary>
         public void SaveToFlash()
         {
-            Send(0x47, 1);
+            SetPersistentLighting(true);
             Thread.Sleep(20);
             Send(0x5E, 0);
             Thread.Sleep(20);
         }
+
+        /// <summary>Persistent lighting (0x47): the chip plays the effect saved in its flash.</summary>
+        public void SetPersistentLighting(bool enable) => Send(0x47, (byte)(enable ? 1 : 0));
 
         /// <summary>Envía un comando corto 0xCC a b c.</summary>
         public void Send(byte a, byte b = 0, byte c = 0)
@@ -256,6 +259,10 @@ namespace RgbCore
         public void EnterDirectMode(int[] ledCounts)
         {
             SetLampArrayMode(false);
+            // With "Onda arcoíris" saved in the flash and persistent lighting on (0x47 1, sent when a normal
+            // preset is saved), the chip keeps playing the saved wave over the per-LED colors. Turn persistent
+            // lighting off while drawing LED by LED; the next normal preset turns it on again.
+            SetPersistentLighting(false);
             // Sin reiniciar los registros de efectos, tras encender o reanudar el chip sigue
             // reproduciendo su efecto guardado e ignora los colores LED a LED.
             Reset();

@@ -66,6 +66,20 @@ namespace RgbCore.Tests
         }
 
         [Fact]
+        public void LightsOffOnShutdown_OffByDefault_AndRoundTrips()
+        {
+            var store = new PresetStore(path);
+            store.Load();
+            Assert.False(store.LightsOffOnShutdown);
+
+            store.LightsOffOnShutdown = true;
+            store.Save();
+            var loaded = new PresetStore(path);
+            loaded.Load();
+            Assert.True(loaded.LightsOffOnShutdown);
+        }
+
+        [Fact]
         public void Calibrated_RoundTrips()
         {
             var store = new PresetStore(path);

@@ -71,6 +71,7 @@ Abre **RGB Control** desde el menú del icono de Motherboard Panel (*Luces RGB �
 - **Efectos normales** (color fijo, respiración, parpadeo, ciclo de colores, arcoíris de fábrica, apagado): al pulsar **Aplicar** se **graban en la placa** y siguen funcionando sin ningún programa abierto, también al reiniciar.
 - **Efectos avanzados** (degradado fijo o giratorio, ciclo de colores propio, arcoíris ajustable, cometa, respiración multicolor, destellos, fuego, vela, latido, aurora, escáner, persecución, doble cometa y tormenta): los genera **RGB Helper** en segundo plano, con muy poco consumo (unos 2-3 MB de memoria y menos del 1 % de un núcleo). Mientras arranca Windows se ve el último efecto normal guardado.
 - Al aplicar, la **Iluminación dinámica de Windows** se desactiva automáticamente: si no, pisaría los colores.
+- **Apagar las luces al apagar el PC:** los conectores ARGB de la placa siguen con corriente con el equipo apagado o suspendido, y las luces conectadas directamente a ellos se quedan encendidas. Con esta opción, RGB Helper las apaga al apagar, reiniciar o suspender Windows (con efectos normales y avanzados) y vuelve a poner el efecto al iniciar sesión. Necesita que RGB Helper se inicie con Windows.
 - Los presets propios se crean, duplican, ordenan arrastrando y se les puede poner un icono.
 - Los ajustes se guardan en `%LOCALAPPDATA%\RGB Control\presets.json`.
 
