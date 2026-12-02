@@ -18,7 +18,8 @@ namespace RgbCore
         /// <param name="ledCounts">LEDs de D_LED1, D_LED2 y D_LED3.</param>
         /// <param name="byteOrders">Orden de bytes de color de cada conector.</param>
         /// <param name="lastChip">Último preset normal, que se restaura al cerrar el ayudante (null = ninguno).</param>
-        public static string Build(Preset advanced, int[] ledCounts, uint[] byteOrders, Preset lastChip)
+        /// <param name="lightsOff">Turn every light off when Windows shuts down or suspends.</param>
+        public static string Build(Preset advanced, int[] ledCounts, uint[] byteOrders, Preset lastChip, bool lightsOff = false)
         {
             var sb = new StringBuilder();
             void Line(string key, object value) => sb.Append(key).Append('=').Append(value).Append('\n');
@@ -55,7 +56,56 @@ namespace RgbCore
                 foreach (byte[] p in restore)
                     Line("restore", ToHex(p));
             }
+            if (lightsOff)
+                AppendLightsOff(sb);
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// helper.cfg for a normal chip effect with "turn the lights off on shutdown": the helper draws nothing,
+        /// it only turns the lights off on shutdown/suspend and then brings this effect back (effect=0).
+        /// </summary>
+        public static string BuildChipGuard(Preset chip)
+        {
+            var sb = new StringBuilder();
+            void Line(string key, object value) => sb.Append(key).Append('=').Append(value).Append('\n');
+
+            Line("version", 1);
+            Line("name", (chip.Name ?? "").Replace('\n', ' ').Replace('\r', ' '));
+            Line("effect", 0);
+            var restore = new List<byte[]>();
+            using (var rec = Fusion2Controller.CreateRecorder(restore))
+                PresetEngine.Apply(rec, chip, saveToFlash: false);
+            foreach (byte[] p in restore)
+                Line("restore", ToHex(p));
+            AppendLightsOff(sb);
+            return sb.ToString();
+        }
+
+        /// <summary>Same helper.cfg with "turn the lights off on shutdown" switched on or off.</summary>
+        public static string SetLightsOff(string cfg, bool lightsOff)
+        {
+            var sb = new StringBuilder();
+            foreach (string raw in cfg.Split('\n'))
+            {
+                string line = raw.TrimEnd('\r');
+                if (line.Length == 0 || line.StartsWith("lightsoff=") || line.StartsWith("off="))
+                    continue;
+                sb.Append(line).Append('\n');
+            }
+            if (lightsOff)
+                AppendLightsOff(sb);
+            return sb.ToString();
+        }
+
+        private static void AppendLightsOff(StringBuilder sb)
+        {
+            sb.Append("lightsoff=1\n");
+            var off = new List<byte[]>();
+            using (var rec = Fusion2Controller.CreateRecorder(off))
+                PresetEngine.Apply(rec, new Preset { Name = "Off", Effect = PresetEffect.Off }, saveToFlash: false);
+            foreach (byte[] p in off)
+                sb.Append("off=").Append(ToHex(p)).Append('\n');
         }
 
         /// <summary>

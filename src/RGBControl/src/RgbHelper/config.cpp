@@ -143,11 +143,13 @@ bool ParseHelperConfig(std::string_view text, HelperConfig& out)
                 out.byteOrders[i] = ParseHex(parts[i], v) ? v : 0x00010002;
             }
         }
-        else if (key == "enter" || key == "restore")
+        else if (key == "lightsoff")
+            out.lightsOff = value == "1";
+        else if (key == "enter" || key == "restore" || key == "off")
         {
             Packet p;
             if (ParsePacket(value, p))
-                (key == "enter" ? out.enter : out.restore).push_back(p);
+                (key == "enter" ? out.enter : key == "restore" ? out.restore : out.off).push_back(p);
         }
     }
 
@@ -158,7 +160,11 @@ bool ParseHelperConfig(std::string_view text, HelperConfig& out)
     while (out.colors.size() < 2)
         out.colors.push_back(fill);
 
-    return version && out.effect >= GradientStatic && out.effect <= LastEffect;
+    if (!version)
+        return false;
+    if (out.effect == ChipGuard)
+        return out.lightsOff && !out.off.empty();
+    return out.effect >= GradientStatic && out.effect <= LastEffect;
 }
 
 std::wstring DataFolder()

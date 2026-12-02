@@ -20,6 +20,7 @@ namespace RgbCore
             [DataMember(Order = 3, EmitDefaultValue = false)] public int[] LedCounts { get; set; }
             [DataMember(Order = 4, EmitDefaultValue = false)] public uint[] ByteOrders { get; set; }
             [DataMember(Order = 5, EmitDefaultValue = false)] public bool? LedCountsCalibrated { get; set; }
+            [DataMember(Order = 6, EmitDefaultValue = false)] public bool LightsOffOnShutdown { get; set; }
         }
 
         /// <summary>LEDs por conector (D_LED1, D_LED2, D_LED3) hasta que el usuario los calibra.</summary>
@@ -35,6 +36,8 @@ namespace RgbCore
         public uint[] ByteOrders { get; set; }
         /// <summary>True cuando LedCounts sale de "Calibrar LEDs…" y no del valor por defecto.</summary>
         public bool LedCountsCalibrated { get; set; }
+        /// <summary>Turn the lights off when Windows shuts down or suspends (RGB Helper does it).</summary>
+        public bool LightsOffOnShutdown { get; set; }
 
         public PresetStore(string filePath)
         {
@@ -64,6 +67,7 @@ namespace RgbCore
             LedCounts = hasCounts ? data.LedCounts : DefaultLedCounts();
             // Archivos anteriores a la calibración: si ya guardaban LEDs, se tomaron en este equipo.
             LedCountsCalibrated = data.LedCountsCalibrated ?? hasCounts;
+            LightsOffOnShutdown = data.LightsOffOnShutdown;
             ByteOrders = data.ByteOrders != null && data.ByteOrders.Length == 3 ? data.ByteOrders : null;
             var loaded = data.Presets ?? new List<Preset>();
 
@@ -77,7 +81,7 @@ namespace RgbCore
 
         public void Save()
         {
-            var data = new FileData { LastApplied = LastApplied, Presets = Presets, LastChipPreset = LastChipPreset, LedCounts = LedCounts, ByteOrders = ByteOrders, LedCountsCalibrated = LedCountsCalibrated };
+            var data = new FileData { LastApplied = LastApplied, Presets = Presets, LastChipPreset = LastChipPreset, LedCounts = LedCounts, ByteOrders = ByteOrders, LedCountsCalibrated = LedCountsCalibrated, LightsOffOnShutdown = LightsOffOnShutdown };
             var ser = new DataContractJsonSerializer(typeof(FileData));
             using (var ms = new MemoryStream())
             {

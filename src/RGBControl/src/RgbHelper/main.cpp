@@ -2,6 +2,9 @@
 // Lee helper.cfg (lo escribe RGB Control), calcula los fotogramas y los envía al chip a 30 fps.
 // Icono en la bandeja con: Abrir RGB Control, Iniciar con Windows y Cerrar.
 // Con Motherboard Panel en marcha (mutex "MotherboardPanel"), el ayudante no muestra icono: lo gestiona él.
+// With "lightsoff=1" it also turns every light off when Windows shuts down or suspends (the ARGB headers keep
+// 5 V standby power, so the chip would keep showing the last effect), and puts the effect back afterwards.
+// With effect=0 (ChipGuard) a normal chip effect is active and that is the helper's only job.
 
 #include <atomic>
 #include <mutex>
@@ -33,6 +36,8 @@ const wchar_t* RunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const wchar_t* RunValue = L"RGBControlHelper";
 const wchar_t* SettingsKey = L"Software\\RGBControl";
 const wchar_t* PreferenceValue = L"HelperAutostart";
+const wchar_t* PendingValue = L"LightsOffPending"; // 1 = lights were turned off on shutdown/suspend
+constexpr DWORD BlackoutWaitMs = 4000;            // longest the window thread waits for the lights to go off
 
 HINSTANCE g_instance;
 HWND g_window;
@@ -48,7 +53,40 @@ HANDLE g_exitEvent;   // RGBControl.Exit: la ventana pide cerrar (sin restaurar:
 HANDLE g_reloadEvent; // RGBControl.Reload: recargar helper.cfg
 HANDLE g_stopEvent;   // RGBControl.Stop: cerrar restaurando las luces (menú Cerrar, fin de sesión o Motherboard Panel)
 HANDLE g_wakeEvent;   // interno: reanudación tras suspensión
+HANDLE g_blackoutEvent; // internal: turn the lights off now (shutdown or suspend)
+HANDLE g_blackoutDone;  // internal (manual reset): the worker has turned the lights off, or had nothing to do
 std::atomic<bool> g_restoreOnExit{true};
+std::atomic<bool> g_lightsOff{false}; // the loaded helper.cfg asks to turn the lights off on shutdown/suspend
+
+// ------------------------------------------------------------------ lights off on shutdown/suspend
+
+bool LightsOffPending()
+{
+    DWORD value = 0, size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, SettingsKey, PendingValue, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS &&
+           value != 0;
+}
+
+void SetLightsOffPending(bool pending)
+{
+    if (pending)
+    {
+        DWORD value = 1;
+        RegSetKeyValueW(HKEY_CURRENT_USER, SettingsKey, PendingValue, REG_DWORD, &value, sizeof(value));
+    }
+    else
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, SettingsKey, PendingValue);
+}
+
+// Window thread: asks the worker to turn the lights off and waits (Windows only waits a few seconds).
+void TurnLightsOffNow()
+{
+    if (!g_lightsOff)
+        return;
+    ResetEvent(g_blackoutDone);
+    SetEvent(g_blackoutEvent);
+    WaitForSingleObject(g_blackoutDone, BlackoutWaitMs);
+}
 
 // ------------------------------------------------------------------ inicio con Windows
 
@@ -165,7 +203,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             UpdateTray(NIM_MODIFY);
         return 0;
     case WM_POWERBROADCAST:
-        if (wParam == PBT_APMRESUMEAUTOMATIC)
+        if (wParam == PBT_APMSUSPEND)
+            TurnLightsOffNow();
+        else if (wParam == PBT_APMRESUMEAUTOMATIC)
             SetEvent(g_wakeEvent);
         return TRUE;
     case WM_QUERYENDSESSION:
@@ -173,6 +213,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_ENDSESSION:
         if (wParam)
         {
+            TurnLightsOffNow();      // only with the option on
             g_restoreOnExit = false; // se apaga Windows: no tocar las luces
             SetEvent(g_stopEvent);
         }
@@ -194,14 +235,15 @@ enum class Wake
     Timer,
     Reload,
     Stop,
-    Resume
+    Resume,
+    Blackout
 };
 
 // Espera al siguiente fotograma (o indefinidamente si timer es null) o a una señal.
 Wake WaitFor(HANDLE timer)
 {
-    HANDLE handles[5] = {g_exitEvent, g_stopEvent, g_reloadEvent, g_wakeEvent, timer};
-    DWORD count = timer ? 5 : 4;
+    HANDLE handles[6] = {g_exitEvent, g_stopEvent, g_reloadEvent, g_wakeEvent, g_blackoutEvent, timer};
+    DWORD count = timer ? 6 : 5;
     DWORD r = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
     switch (r)
     {
@@ -215,6 +257,8 @@ Wake WaitFor(HANDLE timer)
         return Wake::Reload;
     case WAIT_OBJECT_0 + 3:
         return Wake::Resume;
+    case WAIT_OBJECT_0 + 4:
+        return Wake::Blackout;
     default:
         return Wake::Timer;
     }
@@ -223,14 +267,16 @@ Wake WaitFor(HANDLE timer)
 // Espera ms milisegundos salvo que llegue una señal.
 Wake Pause(DWORD ms)
 {
-    HANDLE handles[4] = {g_exitEvent, g_stopEvent, g_reloadEvent, g_wakeEvent};
-    DWORD r = WaitForMultipleObjects(4, handles, FALSE, ms);
+    HANDLE handles[5] = {g_exitEvent, g_stopEvent, g_reloadEvent, g_wakeEvent, g_blackoutEvent};
+    DWORD r = WaitForMultipleObjects(5, handles, FALSE, ms);
     if (r == WAIT_OBJECT_0)
         g_restoreOnExit = false; // ver WaitFor
     if (r == WAIT_OBJECT_0 || r == WAIT_OBJECT_0 + 1)
         return Wake::Stop;
     if (r == WAIT_OBJECT_0 + 2)
         return Wake::Reload;
+    if (r == WAIT_OBJECT_0 + 4)
+        return Wake::Blackout;
     return r == WAIT_OBJECT_0 + 3 ? Wake::Resume : Wake::Timer;
 }
 
@@ -254,6 +300,30 @@ void SetTip(const std::wstring& tip)
     PostMessageW(g_window, WM_TIP, 0, 0);
 }
 
+// If w is a blackout request: turns every light off, tells the window thread, and then draws nothing until
+// Windows resumes, helper.cfg changes or the helper closes (returns that signal). Otherwise returns w.
+Wake HandleBlackout(Wake w, HidDevice& dev, const HelperConfig& cfg)
+{
+    if (w != Wake::Blackout)
+        return w;
+    if (!g_lightsOff)
+    {
+        SetEvent(g_blackoutDone);
+        return Wake::Resume; // nothing to do: carry on as after a resume
+    }
+    if ((dev.IsOpen() || dev.Open()) && SendAll(dev, cfg.off))
+        SetLightsOffPending(true);
+    dev.Close(); // drawing starts again from scratch (enter or restore packets)
+    SetEvent(g_blackoutDone);
+    for (;;)
+    {
+        w = WaitFor(nullptr);
+        if (w != Wake::Blackout)
+            return w;
+        SetEvent(g_blackoutDone); // already off
+    }
+}
+
 void Worker()
 {
     HidDevice dev;
@@ -272,16 +342,48 @@ void Worker()
         {
             reload = false;
             valid = LoadHelperConfig(HelperConfigPath(DataFolder(), g_dir), cfg);
-            SetTip(valid ? L"RGB Helper – " + cfg.name : L"RGB Helper – sin efecto activo");
+            g_lightsOff = valid && cfg.lightsOff && !cfg.off.empty();
+            if (!valid)
+                SetTip(L"RGB Helper – sin efecto activo");
+            else if (IsChipGuard(cfg))
+                SetTip(L"RGB Helper – apagará las luces al apagar el PC");
+            else
+                SetTip(L"RGB Helper – " + cfg.name);
             dev.Close();
         }
         if (!valid)
         {
-            Wake w = WaitFor(nullptr);
+            Wake w = HandleBlackout(WaitFor(nullptr), dev, cfg);
             if (w == Wake::Stop)
                 break;
             reload = w == Wake::Reload;
             continue;
+        }
+
+        if (IsChipGuard(cfg))
+        {
+            // Normal chip effect: nothing to draw. If the lights were turned off on shutdown or suspend,
+            // put the effect back (without writing the flash); retry every 3 s if the chip is not ready.
+            if (LightsOffPending())
+            {
+                bool restored = dev.Open() && SendAll(dev, cfg.restore);
+                dev.Close();
+                if (restored)
+                    SetLightsOffPending(false);
+                else
+                {
+                    Wake w = HandleBlackout(Pause(3000), dev, cfg);
+                    if (w == Wake::Stop)
+                        break;
+                    reload = w == Wake::Reload;
+                    continue;
+                }
+            }
+            Wake w = HandleBlackout(WaitFor(nullptr), dev, cfg);
+            if (w == Wake::Stop)
+                break;
+            reload = w == Wake::Reload;
+            continue; // after a resume, the pending flag brings the effect back
         }
 
         // Abrir el dispositivo y entrar en modo LED a LED; si falla, reintentar cada 3 s.
@@ -290,12 +392,14 @@ void Worker()
             if (!dev.Open() || !SendAll(dev, cfg.enter))
             {
                 dev.Close();
-                Wake w = Pause(3000);
+                Wake w = HandleBlackout(Pause(3000), dev, cfg);
                 if (w == Wake::Stop)
                     break;
                 reload = w == Wake::Reload;
                 continue;
             }
+            if (LightsOffPending())
+                SetLightsOffPending(false); // drawing again
         }
 
         std::vector<std::unique_ptr<EffectRenderer>> renderers;
@@ -311,10 +415,13 @@ void Worker()
         SetWaitableTimer(timer, &due, 1000 / Fps, nullptr, nullptr, FALSE);
 
         std::vector<uint32_t> frame(256);
-        bool stop = false, failed = false;
+        bool stop = false, failed = false, firstFrame = true;
         for (;;)
         {
-            Wake w = WaitFor(animated ? timer : nullptr);
+            // The first frame goes out at once: a still effect waits for no timer, so waiting first would
+            // leave the previous effect's last frame on the LEDs until some signal arrived.
+            Wake w = firstFrame ? Wake::Timer : HandleBlackout(WaitFor(animated ? timer : nullptr), dev, cfg);
+            firstFrame = false;
             if (w == Wake::Stop)
             {
                 stop = true;
@@ -350,7 +457,7 @@ void Worker()
             if (!animated)
             {
                 // Degradado fijo: un solo fotograma; desde aquí solo se esperan señales.
-                Wake idle = WaitFor(nullptr);
+                Wake idle = HandleBlackout(WaitFor(nullptr), dev, cfg);
                 if (idle == Wake::Stop)
                     stop = true;
                 else if (idle == Wake::Reload)
@@ -367,8 +474,9 @@ void Worker()
             dev.Close();
     }
 
-    // Al cerrar, devolver las luces al último efecto normal (sin grabar la flash).
-    if (g_restoreOnExit && valid && !cfg.restore.empty())
+    // Al cerrar, devolver las luces al último efecto normal (sin grabar la flash). With ChipGuard the chip
+    // already shows that effect (or, after a shutdown, must stay off).
+    if (g_restoreOnExit && valid && !IsChipGuard(cfg) && !cfg.restore.empty())
     {
         if (dev.IsOpen() || dev.Open())
             SendAll(dev, cfg.restore);
@@ -401,6 +509,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     g_stopEvent = CreateEventW(shared, TRUE, FALSE, L"RGBControl.Stop");
     ResetEvent(g_stopEvent); // por si quedó activado de una petición anterior a este arranque
     g_wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_blackoutEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_blackoutDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;

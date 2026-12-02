@@ -83,6 +83,34 @@ static void TestConfig()
     HelperConfig crlf;
     CHECK(ParseHelperConfig("version=1\r\neffect=9\r\ncolors=FF0000,0000FF\r\n", crlf));
     CHECK(crlf.colors.size() == 2 && crlf.colors[1] == 0x0000FF);
+    CHECK(!crlf.lightsOff && crlf.off.empty());
+}
+
+// Lights off on shutdown/suspend: "lightsoff=1" plus the "off" packets; effect=0 means a normal chip effect
+// that the helper only guards (nothing to draw).
+static void TestLightsOffConfig()
+{
+    std::string off = "CC28FF07";
+    off.append(120, '0');
+
+    HelperConfig advanced;
+    CHECK(ParseHelperConfig("version=1\neffect=8\nlightsoff=1\noff=" + off + "\n", advanced));
+    CHECK(advanced.lightsOff);
+    CHECK(advanced.off.size() == 1 && advanced.off[0][1] == 0x28);
+    CHECK(!IsChipGuard(advanced));
+
+    HelperConfig guard;
+    CHECK(ParseHelperConfig("version=1\nname=Arcoiris\neffect=0\nlightsoff=1\noff=" + off + "\nrestore=" + off + "\n", guard));
+    CHECK(IsChipGuard(guard));
+    CHECK(guard.restore.size() == 1);
+
+    // A chip effect without the option (or without packets to turn the lights off) gives the helper nothing to do.
+    HelperConfig noOption;
+    CHECK(!ParseHelperConfig("version=1\neffect=0\noff=" + off + "\n", noOption));
+    HelperConfig noPackets;
+    CHECK(!ParseHelperConfig("version=1\neffect=0\nlightsoff=1\n", noPackets));
+    HelperConfig disabled;
+    CHECK(!ParseHelperConfig("version=1\neffect=0\nlightsoff=0\noff=" + off + "\n", disabled));
 }
 
 static void TestEffects()
@@ -387,6 +415,7 @@ int main()
 {
     TestPresence();
     TestConfig();
+    TestLightsOffConfig();
     TestEffects();
     TestFrame();
     TestLoadFile();
